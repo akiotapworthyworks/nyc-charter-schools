@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NYC Charter Schools Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body { height: 100%; margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #map { height: 100%; width: 100%; }
+  #panel {
+    position: absolute; top: 12px; left: 12px; z-index: 1000;
+    background: rgba(255,255,255,0.96); padding: 12px 14px; border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.2); max-width: 320px; font-size: 14px;
+  }
+  #panel h1 { font-size: 16px; margin: 0 0 6px; }
+  #panel p { margin: 4px 0; color: #333; }
+  #panel input { width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 8px; font-size: 14px; border: 1px solid #bbb; border-radius: 4px; }
+  #panel .borough { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+  #panel .borough label { font-size: 13px; margin-right: 6px; }
+  #status { font-size: 12px; color: #666; margin-top: 6px; }
+  .leaflet-popup-content { font-size: 13px; line-height: 1.4; }
+  .leaflet-popup-content b { font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1>NYC Charter Schools</h1>
+  <p id="count">Loading…</p>
+  <input id="search" type="search" placeholder="Search by school name">
+  <label id="sa-toggle" style="display:block; margin-top:8px; font-size:13px;"><input type="checkbox" id="sa_only"> <span style="color:#d4a017">◆</span> Success Academy only (<span id="n_sa">0</span>)</label>
+  <div class="borough" id="boroughs"></div>
+  <div id="status">Loading source…</div>
+</div>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// Data: NCES EDGE "Public School Locations" (U.S. Dept of Education), a live
+// ArcGIS query service updated each school year. We ask for schools in the five
+// NYC counties whose name contains "charter" (New York law requires every charter
+// school's name to include the words "charter school"). The page tries the newest
+// school year first and falls back to the previous one, so it stays current
+// without code changes when NCES publishes a new year.
+const NYC_COUNTY_FIPS = ["36005", "36047", "36061", "36081", "36085"]; // Bronx, Kings, New York, Queens, Richmond
+const YEARS = ["2526", "2425", "2324"];
+function serviceUrl(yy) {
+  const where = `STATE='NY' AND CNTY IN (${NYC_COUNTY_FIPS.map(c => `'${c}'`).join(",")}) AND (NAME LIKE '%CHARTER%' OR NAME LIKE '%Charter%')`;
+  const params = new URLSearchParams({ where, outFields: "NCESSCH,NAME,STREET,CITY,STATE,ZIP,NMCNTY,CNTY,SCHOOLYEAR", returnGeometry: "true", outSR: "4326", f: "geojson", resultRecordCount: "2000" });
+  return `https://nces.ed.gov/opengis/rest/services/K12_School_Locations/EDGE_GEOCODE_PUBLICSCH_${yy}/MapServer/0/query?${params}`;
+}
+async function fetchNewest() {
+  let lastErr = null;
+  for (const yy of YEARS) {
+    try {
+      const r = await fetch(serviceUrl(yy));
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const geo = await r.json();
+      if (geo.error) throw new Error(geo.error.message || "service error");
+      if (geo.features && geo.features.length) return { geo, yy };
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error("No data returned");
+}
+
+const BOROUGH_CODES = { M: "Manhattan", X: "Bronx", K: "Brooklyn", Q: "Queens", R: "Staten Island" };
+const FIPS_TO_BOROUGH = { "36061": "M", "36005": "X", "36047": "K", "36081": "Q", "36085": "R" };
+const BOROUGH_COLORS = { M: "#1f77b4", X: "#d62728", K: "#2ca02c", Q: "#ff7f0e", R: "#9467bd" };
+
+const map = L.map("map", { zoomControl: false }).setView([40.73, -73.93], 11);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 19
+}).addTo(map);
+L.control.zoom({ position: "topright" }).addTo(map);
+
+function schoolName(p) { return p.NAME || "Charter school"; }
+function schoolAddress(p) {
+  return [p.STREET, p.CITY, p.STATE, p.ZIP].filter(Boolean).join(", ");
+}
+function boroughOf(p) { return FIPS_TO_BOROUGH[String(p.CNTY)] || ""; }
+function titleCase(s) {
+  return String(s || "").toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase());
+}
+
+let allMarkers = [];
+const layer = L.layerGroup().addTo(map);
+const active = new Set(Object.keys(BOROUGH_CODES));
+
+function render() {
+  layer.clearLayers();
+  const q = document.getElementById("search").value.trim().toLowerCase();
+  const saOnly = document.getElementById("sa_only").checked;
+  const matched = allMarkers.filter(m => (!q || m.name.toLowerCase().includes(q)) && (!saOnly || m.isSA));
+  document.getElementById("n_sa").textContent = allMarkers.filter(m => m.isSA && (!q || m.name.toLowerCase().includes(q))).length;
+  let shown = 0;
+  for (const m of matched) {
+    if (!active.has(m.borough)) continue;
+    m.marker.addTo(layer);
+    shown++;
+  }
+  for (const k of Object.keys(BOROUGH_CODES)) {
+    const el = document.getElementById("n_" + k);
+    if (el) el.textContent = matched.filter(m => m.borough === k).length;
+  }
+  const label = saOnly ? "Success Academy schools" : "charter schools";
+  document.getElementById("count").textContent = q
+    ? `${shown} of ${allMarkers.length} ${label} match "${document.getElementById("search").value.trim()}"`
+    : `${shown} of ${allMarkers.length} ${label} shown`;
+}
+
+function buildBoroughFilters() {
+  const el = document.getElementById("boroughs");
+  for (const [k, name] of Object.entries(BOROUGH_CODES)) {
+    const n = allMarkers.filter(m => m.borough === k).length;
+    const id = "b_" + k;
+    const label = document.createElement("label");
+    label.innerHTML = `<input type="checkbox" id="${id}" checked> <span style="color:${BOROUGH_COLORS[k]}">●</span> ${name} (<span id="n_${k}">${n}</span>)`;
+    el.appendChild(label);
+    label.querySelector("input").addEventListener("change", e => {
+      if (e.target.checked) active.add(k); else active.delete(k);
+      render();
+    });
+  }
+}
+
+fetchNewest()
+  .then(({ geo, yy }) => {
+    const features = geo.features.filter(f => f.geometry && f.geometry.type === "Point");
+    for (const f of features) {
+      const [lng, lat] = f.geometry.coordinates;
+      const p = f.properties || {};
+      const name = titleCase(schoolName(p));
+      const b = boroughOf(p);
+      const isSA = name.toLowerCase().includes("success academy");
+      const marker = L.circleMarker([lat, lng], {
+        radius: isSA ? 7 : 6, weight: isSA ? 2.5 : 1, color: isSA ? "#d4a017" : "#fff",
+        fillColor: BOROUGH_COLORS[b] || "#555", fillOpacity: 0.9
+      }).bindPopup(
+        `<b>${name}</b><br>${titleCase(schoolAddress(p)).replace(/ Ny,/, " NY,")}<br><span style="color:#666">${BOROUGH_CODES[b] || ""} · NCES ${p.NCESSCH || ""}</span>`
+      );
+      allMarkers.push({ marker, name, borough: b, isSA });
+    }
+    const sy = (features[0] && features[0].properties.SCHOOLYEAR) || `20${yy.slice(0,2)}-20${yy.slice(2)}`;
+    document.getElementById("status").textContent =
+      `Source: NCES EDGE Public School Locations, school year ${sy}, queried live. Charter schools identified by name (NY law requires "charter school" in the name).`;
+    buildBoroughFilters();
+    render();
+    if (allMarkers.length) map.fitBounds(L.featureGroup(allMarkers.map(m => m.marker)).getBounds().pad(0.05));
+    document.getElementById("search").addEventListener("input", render);
+    document.getElementById("sa_only").addEventListener("change", render);
+  })
+  .catch(err => {
+    document.getElementById("count").textContent = "Could not load data: " + err.message;
+    console.error(err);
+  });
+</script>
+</body>
+</html>
