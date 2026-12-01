@@ -2,7 +2,7 @@
 
 An interactive map of every charter school in New York City, pulled live from a federal dataset that is refreshed each school year.
 
-**Live map:** https://YOUR-GITHUB-USERNAME.github.io/nyc-charter-schools/
+**Live map:** https://akiotapworthyworks.github.io/nyc-charter-schools/
 
 ## What it does
 
